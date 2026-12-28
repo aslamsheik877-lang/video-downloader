@@ -15,9 +15,13 @@ Environment variables:
   PUBLIC_BASE_URL optional public URL of this backend, used to build
                   signed file-download links (otherwise derived from
                   the request Host header).
+  YTDLP_COOKIES   optional Netscape cookies.txt content (plain text or
+                  base64-encoded) for sites requiring cookies (e.g.
+                  YouTube bot-check on datacenter IPs). Never commit.
   PORT            port to listen on (Railway sets this).
   ALLOW_NO_AUTH   "1" = local dev only, skip token checks.
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -48,6 +52,47 @@ ALLOWED_ORIGINS = {
     o.strip() for o in os.environ.get("ALLOWED_ORIGIN", "").split(",") if o.strip()
 }
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+YTDLP_COOKIES_RAW = os.environ.get("YTDLP_COOKIES", "")
+
+
+def _decode_cookies(raw: str) -> bytes:
+    text = (raw or "").strip()
+    if not text:
+        return b""
+    # Plain Netscape cookies.txt (tab-separated fields or header comment)
+    if "\t" in text or text.startswith("# Netscape"):
+        return text.replace("\r\n", "\n").encode("utf-8")
+    # Otherwise try base64-encoded cookies.txt
+    try:
+        decoded = base64.b64decode(text, validate=True)
+        if b"\t" in decoded or decoded.startswith(b"# Netscape"):
+            return decoded.replace(b"\r\n", b"\n")
+    except Exception:
+        pass
+    return b""
+
+
+YTDLP_COOKIES_BYTES = _decode_cookies(YTDLP_COOKIES_RAW)
+
+
+def _create_temp_cookiefile() -> str | None:
+    if not YTDLP_COOKIES_BYTES:
+        return None
+    fd, path = tempfile.mkstemp(prefix="ytdlp-cookies-", suffix=".txt")
+    try:
+        os.write(fd, YTDLP_COOKIES_BYTES)
+    finally:
+        os.close(fd)
+    return path
+
+
+def _remove_file_quiet(path: str | None) -> None:
+    if not path:
+        return
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 FORMATS = {
     "360": "bestvideo[height<=360]+bestaudio/best[height<=360]/best",
@@ -127,10 +172,16 @@ def _log_download_error(exc: Exception) -> None:
 
 
 def get_info(url: str) -> dict:
-    opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
-            "skip_download": True, "socket_timeout": 30}
-    with YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=False)
+    cookiefile = _create_temp_cookiefile()
+    try:
+        opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
+                "skip_download": True, "socket_timeout": 30}
+        if cookiefile:
+            opts["cookiefile"] = cookiefile
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    finally:
+        _remove_file_quiet(cookiefile)
     if info.get("_type") == "playlist":
         raise ValueError("Playlist support nahi hai — ek video ka link dein.")
     check_duration(info)
@@ -145,9 +196,11 @@ def get_info(url: str) -> dict:
 def run_job(job_id: str, url: str, quality: str) -> None:
     with _download_semaphore:  # queue: one download at a time
         tmp = Path(tempfile.mkdtemp(prefix="aslam-dl-"))
+        cookiefile = _create_temp_cookiefile()
         with _jobs_lock:
             job = _jobs.get(job_id)
             if job is None:
+                _remove_file_quiet(cookiefile)
                 shutil.rmtree(tmp, ignore_errors=True)
                 return
             job.update(status="downloading", tmp=str(tmp))
@@ -174,6 +227,8 @@ def run_job(job_id: str, url: str, quality: str) -> None:
                 "retries": 2,
                 "progress_hooks": [hook],
             }
+            if cookiefile:
+                opts["cookiefile"] = cookiefile
             if quality == "audio":
                 opts["postprocessors"] = [{
                     "key": "FFmpegExtractAudio",
@@ -204,6 +259,8 @@ def run_job(job_id: str, url: str, quality: str) -> None:
                               "ya site server ko block kar rahi ho sakti hai.", tmp)
         except Exception:
             _fail_job(job_id, "Server error — dobara try karein.", tmp)
+        finally:
+            _remove_file_quiet(cookiefile)
 
 
 def _fail_job(job_id: str, message: str, tmp: Path) -> None:
