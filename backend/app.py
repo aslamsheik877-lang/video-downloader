@@ -223,8 +223,15 @@ def _log_download_error(exc: Exception) -> None:
 def get_info(url: str) -> dict:
     cookiefile = _create_temp_cookiefile()
     try:
-        opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
-                "skip_download": True, "socket_timeout": 30}
+        opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "skip_download": True,
+            "socket_timeout": 30,
+            "js_runtimes": {"node": {}},
+            "remote_components": ["ejs:github"],
+        }
         if cookiefile:
             opts["cookiefile"] = cookiefile
         with YoutubeDL(opts) as ydl:
@@ -291,6 +298,8 @@ def run_job(job_id: str, url: str, quality: str, custom_name: str = "") -> None:
                 "merge_output_format": "mp4",
                 "socket_timeout": 30,
                 "retries": 2,
+                "js_runtimes": {"node": {}},
+                "remote_components": ["ejs:github"],
                 "progress_hooks": [hook],
             }
             if cookiefile:
