@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#0b1120">
+  <title>Video Downloader</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <div class="badge">Private • Max 30 min • 500 MB</div>
+      <h1>Video Downloader</h1>
+      <p class="subtitle">Link paste karo, quality chuno, aur seedha download karo.</p>
+    </header>
+
+    <section class="card" aria-labelledby="form-heading">
+      <h2 id="form-heading" class="visually-hidden">Download form</h2>
+      <form id="lookup-form" action="/api/info" method="POST" novalidate>
+        <label for="video-url" class="field-label">Video link (YouTube ya supported site)</label>
+        <div class="input-row">
+          <input
+            type="url"
+            id="video-url"
+            name="url"
+            placeholder="https://youtube.com/watch?v=..."
+            inputmode="url"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          >
+          <button type="button" id="paste-btn" class="btn-secondary" title="Clipboard se paste karo">
+            Paste
+          </button>
+        </div>
+        <button type="submit" id="check-btn" class="btn-primary">
+          Check Video
+        </button>
+      </form>
+
+      <div id="status-box" class="status-box" role="status" aria-live="polite" hidden></div>
+
+      <article id="preview-card" class="preview-card" hidden>
+        <div class="thumb-wrap">
+          <img id="preview-thumb" src="" alt="Video thumbnail" loading="lazy" referrerpolicy="no-referrer">
+          <span id="preview-duration" class="duration-pill" hidden></span>
+        </div>
+        <div class="preview-meta">
+          <h3 id="preview-title"></h3>
+          <p id="preview-uploader" class="uploader"></p>
+        </div>
+
+        <form id="download-form" action="/api/jobs" method="POST">
+          <fieldset class="quality-fieldset">
+            <legend class="field-label">Quality chuno</legend>
+            <div class="quality-grid">
+              <label class="quality-option">
+                <input type="radio" name="quality" value="360">
+                <span class="quality-chip">
+                  <strong>360p</strong>
+                  <small>Small MP4</small>
+                </span>
+              </label>
+              <label class="quality-option">
+                <input type="radio" name="quality" value="720" checked>
+                <span class="quality-chip">
+                  <strong>720p</strong>
+                  <small>HD MP4</small>
+                </span>
+              </label>
+              <label class="quality-option">
+                <input type="radio" name="quality" value="audio">
+                <span class="quality-chip">
+                  <strong>MP3</strong>
+                  <small>Audio only</small>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+
+          <button type="submit" id="download-btn" class="btn-primary btn-download">
+            Download
+          </button>
+        </form>
+
+        <div id="progress-wrap" class="progress-wrap" hidden>
+          <div class="progress-meta">
+            <label for="job-progress" id="progress-label">Preparing...</label>
+            <span id="progress-pct"></span>
+          </div>
+          <progress id="job-progress" max="100"></progress>
+        </div>
+
+        <a id="save-link" class="btn-save" href="#" hidden download>
+          Save File Again
+        </a>
+      </article>
+    </section>
+
+    <footer class="footer">
+      <p>Sirf wahi videos download karein jinhe download karne ki aapko permission hai.</p>
+    </footer>
+  </main>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
