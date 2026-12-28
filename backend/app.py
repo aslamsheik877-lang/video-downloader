@@ -95,9 +95,25 @@ def _remove_file_quiet(path: str | None) -> None:
         pass
 
 FORMATS = {
+    "144": "bestvideo[height<=144]+bestaudio/best[height<=144]/best",
+    "240": "bestvideo[height<=240]+bestaudio/best[height<=240]/best",
     "360": "bestvideo[height<=360]+bestaudio/best[height<=360]/best",
+    "480": "bestvideo[height<=480]+bestaudio/best[height<=480]/best",
     "720": "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+    "1080": "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
     "audio": "bestaudio/best",
+    "audio_48": "bestaudio/best",
+    "audio_128": "bestaudio/best",
+    "audio_256": "bestaudio/best",
+    "audio_128_m4a": "bestaudio[ext=m4a]/bestaudio/best",
+}
+
+AUDIO_POSTPROCESSORS = {
+    "audio": ("mp3", "192"),
+    "audio_48": ("mp3", "48"),
+    "audio_128": ("mp3", "128"),
+    "audio_256": ("mp3", "256"),
+    "audio_128_m4a": ("m4a", "128"),
 }
 
 _jobs: dict = {}
@@ -164,6 +180,39 @@ def cleanup_expired_jobs() -> None:
                 shutil.rmtree(job["tmp"], ignore_errors=True)
 
 
+def _estimate_bytes(duration: int | float | None, kbps: int) -> int | None:
+    if not duration or duration <= 0:
+        return None
+    return int(duration * (kbps * 1000 / 8))
+
+
+def _best_video_size(formats: list, height: int, duration: int | float | None) -> int | None:
+    audio_bytes = None
+    best_video = None
+    for f in formats or []:
+        sz = f.get("filesize") or f.get("filesize_approx")
+        vcodec = f.get("vcodec") or "none"
+        acodec = f.get("acodec") or "none"
+        if vcodec == "none" and acodec != "none" and sz:
+            if audio_bytes is None or sz > audio_bytes:
+                audio_bytes = int(sz)
+        elif vcodec != "none" and (f.get("height") or 0) <= height and sz:
+            if best_video is None or (f.get("height") or 0) > best_video[0] or (
+                (f.get("height") or 0) == best_video[0] and sz > best_video[1]
+            ):
+                best_video = (f.get("height") or 0, int(sz))
+    if best_video:
+        return best_video[1] + (audio_bytes or 0)
+    fallback_kbps = {144: 180, 240: 360, 360: 700, 480: 1200, 720: 2500, 1080: 4500}.get(height)
+    return _estimate_bytes(duration, fallback_kbps) if fallback_kbps else None
+
+
+def _sanitize_filename(name: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n]+', "_", (name or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    return cleaned[:80]
+
+
 # ---------------------------------------------------------------- yt-dlp
 def _log_download_error(exc: Exception) -> None:
     # Server-side diagnosis only: strip URLs so links/tokens never log.
@@ -185,15 +234,30 @@ def get_info(url: str) -> dict:
     if info.get("_type") == "playlist":
         raise ValueError("Playlist support nahi hai — ek video ka link dein.")
     check_duration(info)
+    duration = info.get("duration")
+    formats = info.get("formats") or []
+    sizes = {
+        "audio_128_m4a": _estimate_bytes(duration, 128),
+        "audio_128": _estimate_bytes(duration, 128),
+        "audio_48": _estimate_bytes(duration, 48),
+        "audio_256": _estimate_bytes(duration, 256),
+        "144": _best_video_size(formats, 144, duration),
+        "240": _best_video_size(formats, 240, duration),
+        "360": _best_video_size(formats, 360, duration),
+        "480": _best_video_size(formats, 480, duration),
+        "720": _best_video_size(formats, 720, duration),
+        "1080": _best_video_size(formats, 1080, duration),
+    }
     return {
         "title": info.get("title"),
         "uploader": info.get("uploader"),
-        "duration": info.get("duration"),
+        "duration": duration,
         "thumbnail": info.get("thumbnail"),
+        "sizes": sizes,
     }
 
 
-def run_job(job_id: str, url: str, quality: str) -> None:
+def run_job(job_id: str, url: str, quality: str, custom_name: str = "") -> None:
     with _download_semaphore:  # queue: one download at a time
         tmp = Path(tempfile.mkdtemp(prefix="aslam-dl-"))
         cookiefile = _create_temp_cookiefile()
@@ -215,12 +279,14 @@ def run_job(job_id: str, url: str, quality: str) -> None:
                             _jobs[job_id]["progress"] = min(99, round(done * 100 / total))
 
         try:
+            safe_stem = _sanitize_filename(custom_name)
+            outtmpl = str(tmp / (f"{safe_stem}.%(ext)s" if safe_stem else "%(title).80s.%(ext)s"))
             opts = {
                 "quiet": True,
                 "no_warnings": True,
                 "noplaylist": True,
                 "format": FORMATS[quality],
-                "outtmpl": str(tmp / "%(title).80s.%(ext)s"),
+                "outtmpl": outtmpl,
                 "max_filesize": MAX_FILE_BYTES,
                 "merge_output_format": "mp4",
                 "socket_timeout": 30,
@@ -229,11 +295,13 @@ def run_job(job_id: str, url: str, quality: str) -> None:
             }
             if cookiefile:
                 opts["cookiefile"] = cookiefile
-            if quality == "audio":
+            if quality in AUDIO_POSTPROCESSORS:
+                codec, bitrate = AUDIO_POSTPROCESSORS[quality]
+                opts.pop("merge_output_format", None)
                 opts["postprocessors"] = [{
                     "key": "FFmpegExtractAudio",
-                    "preferredcodec": "mp3",
-                    "preferredquality": "192",
+                    "preferredcodec": codec,
+                    "preferredquality": bitrate,
                 }]
             with YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
@@ -374,14 +442,15 @@ class Handler(BaseHTTPRequestHandler):
             else:  # /api/jobs
                 quality = str(payload.get("quality", "720"))
                 if quality not in FORMATS:
-                    raise ValueError("Quality 360, 720 ya audio honi chahiye.")
+                    raise ValueError("Invalid quality option selected.")
+                custom_name = str(payload.get("filename", "") or "")
                 job_id = secrets.token_urlsafe(16)
                 with _jobs_lock:
                     _jobs[job_id] = {"status": "queued", "progress": 0,
                                      "created": time.time(), "error": None,
                                      "tmp": None, "file_path": None,
                                      "file_name": None}
-                threading.Thread(target=run_job, args=(job_id, url, quality),
+                threading.Thread(target=run_job, args=(job_id, url, quality, custom_name),
                                  daemon=True).start()
                 self._send_json(202, {"job_id": job_id, "status": "queued"})
         except ValueError as exc:
